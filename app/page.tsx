@@ -1,63 +1,155 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { FormEvent } from 'react';
+import { formatDateOnly } from '@/app/lib/date';
 import type { Status, Ticket } from '@/app/lib/tickets';
 
-function formatDate(value:string) {
-  return new Date(value).toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'});
+const statusOptions: Status[] = ['Open', 'In progress', 'Waiting', 'Resolved'];
+const statusClass = (status: Status) => status.toLowerCase().replace(' ', '-');
+
+function StatusBadge({ status }: { status: Status }) {
+  return <span className={`status ${statusClass(status)}`}>{status}</span>;
 }
 
-export default function Home() {
-  const [tickets,setTickets] = useState<Ticket[]>([]);
-  const [query,setQuery] = useState('');
-  const [status,setStatus] = useState('All statuses');
-  const [loading,setLoading] = useState(true);
-  const [error,setError] = useState('');
-  const [dialog,setDialog] = useState<Ticket|null>(null);
-  const [saving,setSaving] = useState(false);
-  const [message,setMessage] = useState('');
-  const [saveError,setSaveError] = useState('');
+function PriorityLabel({ priority }: { priority: Ticket['priority'] }) {
+  return <span className={`priority ${priority.toLowerCase()}`}>{priority}</span>;
+}
+
+function Home() {
+  const [tickets, setTickets] = useState<Ticket[]>([]);
+  const [query, setQuery] = useState('');
+  const [status, setStatus] = useState('All statuses');
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [refreshError, setRefreshError] = useState('');
+  const [dialog, setDialog] = useState<Ticket | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState('');
+  const [saveError, setSaveError] = useState('');
+  const requestGeneration = useRef(0);
+  const activeController = useRef<AbortController | null>(null);
+  const saveInFlight = useRef(false);
+  const hasLoaded = useRef(false);
+  const returnFocus = useRef<HTMLElement | null>(null);
   const demo = typeof window === 'undefined' ? '' : new URLSearchParams(window.location.search).get('demo') ?? '';
 
-  const load = useCallback(async (refresh=false) => {
-    setLoading(true); setError('');
+  const load = useCallback(async (refresh = false) => {
+    const generation = ++requestGeneration.current;
+    activeController.current?.abort();
+    const controller = new AbortController();
+    activeController.current = controller;
+    setLoading(true);
+    setLoadError('');
+    if (refresh) setRefreshError('');
     try {
-      const params = new URLSearchParams({q:query,status});
+      const params = new URLSearchParams({ q: query, status });
       if (demo === 'stale') params.set('scenario', 'stale');
-      if (demo === 'refresh-error' && refresh) params.set('scenario','refresh-error');
-      if (demo === 'initial-error' && !refresh) params.set('scenario','initial-error');
-      if (demo === 'empty') params.set('scenario','empty');
-      const response = await fetch(`/api/tickets?${params}`);
+      if (demo === 'empty') params.set('scenario', 'empty');
+      if (demo === 'initial-error' && !hasLoaded.current) params.set('scenario', 'initial-error');
+      if (demo === 'refresh-error' && refresh) params.set('scenario', 'refresh-error');
+      const response = await fetch(`/api/tickets?${params}`, { signal: controller.signal });
       if (!response.ok) throw new Error('Ticket request failed');
-      setTickets(await response.json());
-    } catch {
-      setTickets([]);
-      setError('Tickets could not be loaded.');
-    } finally { setLoading(false); }
-  },[query,status,demo]);
+      const result = (await response.json()) as Ticket[];
+      if (generation !== requestGeneration.current) return;
+      setTickets(result);
+      hasLoaded.current = true;
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') return;
+      if (generation !== requestGeneration.current) return;
+      if (hasLoaded.current) setRefreshError('Tickets could not be refreshed. Your current results are still available.');
+      else setLoadError('Tickets could not be loaded. Try again to reload the queue.');
+    } finally {
+      if (generation === requestGeneration.current) setLoading(false);
+    }
+  }, [query, status, demo]);
 
-  useEffect(()=>{ const timer=window.setTimeout(()=>void load(),0); return ()=>window.clearTimeout(timer); },[load]);
+  useEffect(() => {
+    let active = true;
+    queueMicrotask(() => { if (active) void load(); });
+    return () => {
+      active = false;
+      activeController.current?.abort();
+      requestGeneration.current += 1;
+    };
+  }, [load]);
 
-  async function save(event:React.FormEvent<HTMLFormElement>) {
+  useEffect(() => {
+    if (!dialog) {
+      returnFocus.current?.focus();
+      return;
+    }
+    const previous = document.activeElement as HTMLElement | null;
+    const firstControl = document.getElementById('edit-status');
+    firstControl?.focus();
+    function handleKeyDown(event: globalThis.KeyboardEvent) {
+      if (event.key === 'Escape') {
+        setDialog(null);
+      } else if (event.key === 'Tab') {
+        const controls = Array.from(document.querySelectorAll<HTMLElement>('.dialog button:not([disabled]), .dialog select, .dialog textarea'));
+        const first = controls[0];
+        const last = controls.at(-1);
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault();
+          last?.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault();
+          first?.focus();
+        }
+      }
+    }
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown);
+      if (previous?.isConnected) requestAnimationFrame(() => previous.focus());
+    };
+  }, [dialog]);
+
+  async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!dialog) return;
+    if (!dialog || saveInFlight.current) return;
+    saveInFlight.current = true;
+    setSaving(true);
+    setMessage('');
+    setSaveError('');
     const form = new FormData(event.currentTarget);
-    await Promise.resolve();
-    setSaving(true); setMessage(''); setSaveError('');
     try {
-      const response = await fetch(`/api/tickets${demo==='save-error'?'?scenario=save-error':''}`,{method:'PATCH',headers:{'content-type':'application/json'},body:JSON.stringify({id:dialog.id,status:form.get('status'),notes:form.get('notes')})});
+      const url = `/api/tickets${demo === 'save-error' ? '?scenario=save-error' : ''}`;
+      const response = await fetch(url, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id: dialog.id, status: form.get('status'), notes: form.get('notes') }),
+      });
       if (!response.ok) throw new Error('Save failed');
-      setMessage('Changes saved.'); setDialog(null); await load();
-    } catch { setSaveError('Changes were not saved. Please try again.'); }
-    finally { setSaving(false); }
+      setMessage(`Ticket ${dialog.id} was updated.`);
+      setDialog(null);
+      await load(true);
+    } catch {
+      setSaveError('Changes were not saved. Try again to save this ticket.');
+    } finally {
+      saveInFlight.current = false;
+      setSaving(false);
+    }
   }
 
-  const counts=useMemo(()=>({open:tickets.filter(t=>t.status==='Open').length,progress:tickets.filter(t=>t.status==='In progress').length,total:tickets.length}),[tickets]);
-  const onSearch=(value:string)=>setQuery(value);
-  const ticketRows=tickets;
+  const counts = useMemo(() => ({
+    open: tickets.filter((ticket) => ticket.status === 'Open').length,
+    progress: tickets.filter((ticket) => ticket.status === 'In progress').length,
+    total: tickets.length,
+  }), [tickets]);
+
+  function openEditor(ticket: Ticket, target: HTMLElement) {
+    returnFocus.current = target;
+    setMessage('');
+    setSaveError('');
+    setDialog(ticket);
+  }
 
   return <div className="app-shell">
-    <header className="topbar"><div className="brand-mark" aria-hidden="true">S</div><div className="brand-title">Support Queue</div><div className="topbar-spacer"/><div className="workspace-label">Support Operations</div><div className="avatar" aria-label="Signed in as Casey Morgan">CM</div></header>
+    <header className="topbar">
+      <div className="brand-mark" aria-hidden="true">S</div><div className="brand-title">Support Queue</div><div className="topbar-spacer" />
+      <div className="workspace-label">Support Operations</div><div className="avatar" aria-label="Support lead: Casey Morgan">CM</div>
+    </header>
     <main className="main">
       <div className="eyebrow">Workspace / Tickets</div><h1>Support queue</h1><p className="subtitle">A clear view of the conversations that need attention.</p>
       <section className="summary-row" aria-label="Queue summary">
@@ -67,21 +159,43 @@ export default function Home() {
       </section>
       <section className="queue-panel" aria-labelledby="queue-heading">
         <div className="queue-header"><h2 id="queue-heading">Tickets</h2><span className="count">{tickets.length} shown</span></div>
-        <div className="controls"><div className="search-wrap"><label className="field-label" htmlFor="ticket-search">Search tickets</label><span className="search-icon" aria-hidden="true">⌕</span><input id="ticket-search" value={query} onChange={e=>onSearch(e.target.value)} placeholder="ID, organization, or subject"/></div>
-          <div><label className="field-label" htmlFor="status-filter">Status</label><select id="status-filter" value={status} onChange={e=>setStatus(e.target.value)}><option>All statuses</option><option>Open</option><option>In progress</option><option>Waiting</option><option>Resolved</option></select></div>
-          <button className="refresh-button" onClick={()=>void load(true)}>↻ &nbsp;Refresh</button>
+        <div className="controls">
+          <div className="search-wrap"><label className="field-label" htmlFor="ticket-search">Search tickets</label><span className="search-icon" aria-hidden="true">⌕</span><input id="ticket-search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="ID, organization, or subject" /></div>
+          <div><label className="field-label" htmlFor="status-filter">Status</label><select id="status-filter" value={status} onChange={(event) => setStatus(event.target.value)}><option>All statuses</option>{statusOptions.map((value) => <option key={value}>{value}</option>)}</select></div>
+          <button className="refresh-button" type="button" onClick={() => void load(true)} disabled={loading}>↻ &nbsp;Refresh</button>
         </div>
-        {error&&<div className="error-state" role="alert">{error}</div>}
-        {loading?<div className="loading" role="status">Loading tickets…</div>:tickets.length===0&&!error?<div className="empty-state">No tickets match your search.</div>:<div className="table-scroll"><table className="desktop-table"><thead><tr><th>Ticket</th><th>Priority</th><th>Status</th><th>Requested</th><th>Assignee</th><th><span className="sr-only">Actions</span></th></tr></thead><tbody>
-          {ticketRows.map(ticket=><tr key={ticket.id}><td><div className="ticket-id">{ticket.id}</div><div className="org">{ticket.organization}</div><div className="subject">{ticket.subject}</div></td><td><span className={`priority ${ticket.priority.toLowerCase()}`}>{ticket.priority}</span></td><td><span className={`status ${ticket.status.toLowerCase().replace(' ','-')}`}>{ticket.status}</span></td><td><span className="date">{formatDate(ticket.requestedDate)}</span></td><td><span className="assignee">{ticket.assignee}</span></td><td><button className="edit-button" onClick={()=>{setDialog(ticket);setMessage('');setSaveError('');}}>Edit</button></td></tr>)}
-        </tbody></table></div>}
+        {refreshError && <div className="notice" role="alert"><span>{refreshError}</span><button type="button" onClick={() => void load(true)}>Retry refresh</button></div>}
+        {loadError && <div className="initial-error" role="alert"><span>{loadError}</span><button type="button" onClick={() => void load(true)}>Retry loading tickets</button></div>}
+        {loading && tickets.length === 0 ? <div className="loading" role="status" aria-live="polite">Loading tickets…</div> : null}
+        {!loading && !loadError && tickets.length === 0 ? <div className="empty-state">No tickets match your search.</div> : null}
+        {tickets.length > 0 && <>
+          <div className="table-scroll"><table className="desktop-table"><caption className="sr-only">Support tickets</caption><thead><tr><th scope="col">Ticket</th><th scope="col">Priority</th><th scope="col">Status</th><th scope="col">Requested</th><th scope="col">Assignee</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead><tbody>
+            {tickets.map((ticket) => <tr key={ticket.id}>
+              <td><div className="ticket-id">{ticket.id}</div><div className="org">{ticket.organization}</div><div className="subject">{ticket.subject}</div></td>
+              <td><PriorityLabel priority={ticket.priority} /></td><td><StatusBadge status={ticket.status} /></td><td><span className="date">{formatDateOnly(ticket.requestedDate)}</span></td><td><span className="assignee">{ticket.assignee}</span></td>
+              <td><button className="edit-button" onClick={(event) => openEditor(ticket, event.currentTarget)}>Edit</button></td>
+            </tr>)}
+          </tbody></table></div>
+          <div className="mobile-cards" aria-label="Ticket list">
+            {tickets.map((ticket) => <article className="ticket-card" key={ticket.id}>
+              <div className="card-top"><span className="ticket-id">{ticket.id}</span><StatusBadge status={ticket.status} /></div>
+              <div className="card-organization"><span>Organization</span><h3>{ticket.organization}</h3></div><div className="card-subject-block"><span>Subject</span><p className="card-subject">{ticket.subject}</p></div>
+              <dl className="card-details"><div><dt>Priority</dt><dd><PriorityLabel priority={ticket.priority} /></dd></div><div><dt>Requested</dt><dd>{formatDateOnly(ticket.requestedDate)}</dd></div><div><dt>Assignee</dt><dd>{ticket.assignee}</dd></div></dl>
+              <button className="edit-button card-edit" onClick={(event) => openEditor(ticket, event.currentTarget)} aria-label={`Edit ticket ${ticket.id}`}>Edit ticket</button>
+            </article>)}
+          </div>
+        </>}
       </section>
+      {message && <div className="notice success-notice" role="status" aria-live="polite">{message}</div>}
     </main>
-    {message&&<div role="status" aria-live="polite" className="notice">{message}</div>}
-    {dialog&&<div className="modal-backdrop"><form className="dialog" role="dialog" aria-modal="true" aria-labelledby="edit-title" onSubmit={save}>
-      <div className="dialog-head"><div><h2 id="edit-title">Edit ticket</h2><p>{dialog.id} · {dialog.organization}</p></div><button className="close-button" type="button" aria-label="Close edit ticket" onClick={()=>setDialog(null)}>×</button></div>
-      <div className="dialog-body"><div><label className="field-label" htmlFor="edit-status">Status</label><select id="edit-status" name="status" defaultValue={dialog.status}>{(['Open','In progress','Waiting','Resolved'] as Status[]).map(s=><option key={s}>{s}</option>)}</select></div><div><label className="field-label" htmlFor="edit-notes">Notes</label><textarea id="edit-notes" name="notes" defaultValue={dialog.notes}/></div></div>
-      <div className="dialog-foot">{saveError&&<span className="form-message error" role="alert">{saveError}</span>}<button className="cancel-button" type="button" onClick={()=>setDialog(null)}>Cancel</button><button className="primary-button" type="submit" disabled={saving}>{saving?'Saving…':'Save changes'}</button></div>
-    </form></div>}
+    {dialog && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setDialog(null); }}>
+      <form className="dialog" role="dialog" aria-modal="true" aria-labelledby="edit-title" onSubmit={save}>
+        <div className="dialog-head"><div><h2 id="edit-title">Edit ticket</h2><p>{dialog.id} · {dialog.organization}</p></div><button className="close-button" type="button" aria-label="Close edit ticket" onClick={() => setDialog(null)}>×</button></div>
+        <div className="dialog-body"><div><label className="field-label" htmlFor="edit-status">Status</label><select id="edit-status" name="status" defaultValue={dialog.status}>{statusOptions.map((value) => <option key={value}>{value}</option>)}</select></div><div><label className="field-label" htmlFor="edit-notes">Notes</label><textarea id="edit-notes" name="notes" defaultValue={dialog.notes} /></div></div>
+        <div className="dialog-foot">{saveError && <span className="form-message error" role="alert" aria-live="assertive">{saveError}</span>}<button className="cancel-button" type="button" onClick={() => setDialog(null)}>Cancel</button><button className="primary-button" type="submit" disabled={saving} aria-busy={saving}>{saving ? 'Saving…' : 'Save changes'}</button></div>
+      </form>
+    </div>}
   </div>;
 }
+
+export default Home;

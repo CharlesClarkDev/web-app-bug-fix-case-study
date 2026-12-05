@@ -1,0 +1,13 @@
+import { defineConfig } from 'vitest/config';
+import { fileURLToPath } from 'node:url';
+import { resolve } from 'node:path';
+
+export default defineConfig({
+  resolve: { alias: { '@': resolve(fileURLToPath(new URL('.', import.meta.url))) } },
+  test: {
+    environment: 'jsdom',
+    include: ['tests/unit/**/*.test.tsx'],
+    setupFiles: ['tests/unit/setup.ts'],
+    clearMocks: true,
+  },
+});

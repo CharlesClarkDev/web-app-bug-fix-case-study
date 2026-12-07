@@ -24,12 +24,14 @@ function Home() {
   const [loadError, setLoadError] = useState('');
   const [refreshError, setRefreshError] = useState('');
   const [dialog, setDialog] = useState<Ticket | null>(null);
-  const [saving, setSaving] = useState(false);
+  const [savingTickets, setSavingTickets] = useState<Set<string>>(() => new Set());
   const [message, setMessage] = useState('');
   const [saveError, setSaveError] = useState('');
   const requestGeneration = useRef(0);
   const activeController = useRef<AbortController | null>(null);
-  const saveInFlight = useRef(false);
+  const editorSession = useRef(0);
+  const saveInFlight = useRef(new Set<number>());
+  const ticketsInFlight = useRef(new Set<string>());
   const hasLoaded = useRef(false);
   const returnFocus = useRef<HTMLElement | null>(null);
   const demo = typeof window === 'undefined' ? '' : new URLSearchParams(window.location.search).get('demo') ?? '';
@@ -53,6 +55,7 @@ function Home() {
       const result = (await response.json()) as Ticket[];
       if (generation !== requestGeneration.current) return;
       setTickets(result);
+      setRefreshError('');
       hasLoaded.current = true;
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') return;
@@ -63,6 +66,14 @@ function Home() {
       if (generation === requestGeneration.current) setLoading(false);
     }
   }, [query, status, demo]);
+
+  const loadRef = useRef(load);
+  loadRef.current = load;
+
+  function closeEditor() {
+    editorSession.current += 1;
+    setDialog(null);
+  }
 
   useEffect(() => {
     let active = true;
@@ -84,7 +95,7 @@ function Home() {
     firstControl?.focus();
     function handleKeyDown(event: globalThis.KeyboardEvent) {
       if (event.key === 'Escape') {
-        setDialog(null);
+        closeEditor();
       } else if (event.key === 'Tab') {
         const controls = Array.from(document.querySelectorAll<HTMLElement>('.dialog button:not([disabled]), .dialog select, .dialog textarea'));
         const first = controls[0];
@@ -107,9 +118,13 @@ function Home() {
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!dialog || saveInFlight.current) return;
-    saveInFlight.current = true;
-    setSaving(true);
+    if (!dialog) return;
+    const session = editorSession.current;
+    const ticketId = dialog.id;
+    if (saveInFlight.current.has(session) || ticketsInFlight.current.has(ticketId)) return;
+    saveInFlight.current.add(session);
+    ticketsInFlight.current.add(ticketId);
+    setSavingTickets((current) => new Set(current).add(ticketId));
     setMessage('');
     setSaveError('');
     const form = new FormData(event.currentTarget);
@@ -118,17 +133,24 @@ function Home() {
       const response = await fetch(url, {
         method: 'PATCH',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ id: dialog.id, status: form.get('status'), notes: form.get('notes') }),
+        body: JSON.stringify({ id: ticketId, status: form.get('status'), notes: form.get('notes') }),
       });
       if (!response.ok) throw new Error('Save failed');
-      setMessage(`Ticket ${dialog.id} was updated.`);
-      setDialog(null);
-      await load(true);
+      if (editorSession.current === session) {
+        setMessage(`Ticket ${ticketId} was updated.`);
+        closeEditor();
+      }
+      await loadRef.current(true);
     } catch {
-      setSaveError('Changes were not saved. Try again to save this ticket.');
+      if (editorSession.current === session) setSaveError('Changes were not saved. Try again to save this ticket.');
     } finally {
-      saveInFlight.current = false;
-      setSaving(false);
+      saveInFlight.current.delete(session);
+      ticketsInFlight.current.delete(ticketId);
+      setSavingTickets((current) => {
+        const next = new Set(current);
+        next.delete(ticketId);
+        return next;
+      });
     }
   }
 
@@ -137,11 +159,13 @@ function Home() {
     progress: tickets.filter((ticket) => ticket.status === 'In progress').length,
     total: tickets.length,
   }), [tickets]);
+  const dialogSaving = dialog !== null && savingTickets.has(dialog.id);
 
   function openEditor(ticket: Ticket, target: HTMLElement) {
     returnFocus.current = target;
     setMessage('');
     setSaveError('');
+    editorSession.current += 1;
     setDialog(ticket);
   }
 
@@ -188,11 +212,11 @@ function Home() {
       </section>
       {message && <div className="notice success-notice" role="status" aria-live="polite">{message}</div>}
     </main>
-    {dialog && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setDialog(null); }}>
+    {dialog && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) closeEditor(); }}>
       <form className="dialog" role="dialog" aria-modal="true" aria-labelledby="edit-title" onSubmit={save}>
-        <div className="dialog-head"><div><h2 id="edit-title">Edit ticket</h2><p>{dialog.id} · {dialog.organization}</p></div><button className="close-button" type="button" aria-label="Close edit ticket" onClick={() => setDialog(null)}>×</button></div>
+        <div className="dialog-head"><div><h2 id="edit-title">Edit ticket</h2><p>{dialog.id} · {dialog.organization}</p></div><button className="close-button" type="button" aria-label="Close edit ticket" onClick={closeEditor}>×</button></div>
         <div className="dialog-body"><div><label className="field-label" htmlFor="edit-status">Status</label><select id="edit-status" name="status" defaultValue={dialog.status}>{statusOptions.map((value) => <option key={value}>{value}</option>)}</select></div><div><label className="field-label" htmlFor="edit-notes">Notes</label><textarea id="edit-notes" name="notes" defaultValue={dialog.notes} /></div></div>
-        <div className="dialog-foot">{saveError && <span className="form-message error" role="alert" aria-live="assertive">{saveError}</span>}<button className="cancel-button" type="button" onClick={() => setDialog(null)}>Cancel</button><button className="primary-button" type="submit" disabled={saving} aria-busy={saving}>{saving ? 'Saving…' : 'Save changes'}</button></div>
+        <div className="dialog-foot">{saveError && <span className="form-message error" role="alert" aria-live="assertive">{saveError}</span>}<button className="cancel-button" type="button" onClick={closeEditor}>Cancel</button><button className="primary-button" type="submit" disabled={dialogSaving} aria-busy={dialogSaving}>{dialogSaving ? 'Saving…' : 'Save changes'}</button></div>
       </form>
     </div>}
   </div>;

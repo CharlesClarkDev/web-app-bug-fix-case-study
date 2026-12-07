@@ -61,7 +61,7 @@ npm audit --omit=dev
 npm audit
 ```
 
-The browser suite starts the production server on port 3008, so build before running `npm run test:e2e`. The workflow in `.github/workflows/ci.yml` checks Node.js 24 and 26 and runs Chromium desktop/mobile coverage on Node.js 26. GitHub-hosted execution is pending because this initial build has no remote and has not been pushed.
+The browser suite starts the production server on port 3008, so build before running `npm run test:e2e`. The workflow in `.github/workflows/ci.yml` checks Node.js 24 and 26 and runs Chromium desktop/mobile coverage on Node.js 26. Hosted run [47479160122](https://github.com/CharlesClarkDev/web-app-bug-fix-case-study/actions/runs/47479160122) completed successfully for commit `81371805c9a2b879b6aa04d8f8bc72f1a4beb85f`; that historical run predates the current uncommitted remediation and does not verify it. The historical zero-vulnerability `npm audit` result is likewise time-bound and does not establish current advisory status.
 
 ## Reproduce the original baseline
 

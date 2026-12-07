@@ -63,6 +63,69 @@ test('refresh failure preserves rows and retry recovers', async ({ page }, testI
   await expect(ticket).toBeVisible();
 });
 
+test('a completed save cannot close a newer editor or discard its draft', async ({ page }, testInfo) => {
+  let releaseFirstSave!: () => void;
+  let signalFirstSave!: () => void;
+  const firstSaveGate = new Promise<void>((resolve) => { releaseFirstSave = resolve; });
+  const firstSaveStarted = new Promise<void>((resolve) => { signalFirstSave = resolve; });
+  let heldFirstSave = false;
+  await page.route('**/api/tickets', async (route, request) => {
+    if (request.method() === 'PATCH' && !heldFirstSave) {
+      heldFirstSave = true;
+      signalFirstSave();
+      await firstSaveGate;
+    }
+    await route.continue();
+  });
+
+  await page.goto('/');
+  const editFirst = testInfo.project.name === 'mobile-chromium'
+    ? page.getByRole('button', { name: 'Edit ticket SQ-1842' })
+    : page.locator('.desktop-table tbody tr').filter({ hasText: 'SQ-1842' }).getByRole('button', { name: 'Edit' });
+  await editFirst.click();
+  await page.getByLabel('Notes').fill('Ticket A saved while another editor is open.');
+  const firstResponse = page.waitForResponse((response) => response.request().method() === 'PATCH' && response.url().includes('/api/tickets'));
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await firstSaveStarted;
+
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  const reopenFirst = testInfo.project.name === 'mobile-chromium'
+    ? page.getByRole('button', { name: 'Edit ticket SQ-1842' })
+    : page.locator('.desktop-table tbody tr').filter({ hasText: 'SQ-1842' }).getByRole('button', { name: 'Edit' });
+  await reopenFirst.click();
+  await expect(page.getByRole('button', { name: 'Saving…' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Cancel' }).click();
+
+  const editSecond = testInfo.project.name === 'mobile-chromium'
+    ? page.getByRole('button', { name: 'Edit ticket SQ-1811' })
+    : page.locator('.desktop-table tbody tr').filter({ hasText: 'SQ-1811' }).getByRole('button', { name: 'Edit' });
+  await editSecond.click();
+  await page.getByLabel('Notes').fill('Unsaved draft for ticket B.');
+
+  releaseFirstSave();
+  await firstResponse;
+  await expect(page.getByRole('dialog', { name: 'Edit ticket' })).toBeVisible();
+  await expect(page.getByLabel('Notes')).toHaveValue('Unsaved draft for ticket B.');
+  await expect(page.getByRole('button', { name: 'Save changes' })).toBeEnabled();
+});
+
+test('a successful search clears an obsolete refresh failure', async ({ page }, testInfo) => {
+  await page.goto('/?demo=refresh-error');
+  const firstTicket = testInfo.project.name === 'mobile-chromium'
+    ? page.locator('.mobile-cards .ticket-id').filter({ hasText: 'SQ-1842' })
+    : page.locator('.desktop-table .ticket-id').filter({ hasText: 'SQ-1842' });
+  await expect(firstTicket).toBeVisible();
+  await page.getByRole('button', { name: /Refresh/ }).click();
+  await expect(page.locator('.notice[role="alert"]')).toContainText('current results are still available');
+
+  await page.getByLabel('Search tickets').fill('Paper Kite');
+  const matchingTicket = testInfo.project.name === 'mobile-chromium'
+    ? page.locator('.mobile-cards .ticket-id').filter({ hasText: 'SQ-1811' })
+    : page.locator('.desktop-table .ticket-id').filter({ hasText: 'SQ-1811' });
+  await expect(matchingTicket).toBeVisible();
+  await expect(page.locator('.notice[role="alert"]')).toHaveCount(0);
+});
+
 test('local stale-response control releases the older search after the newer result', async ({ page }, testInfo) => {
   await page.goto('/?demo=stale');
   const rowSelector = testInfo.project.name === 'mobile-chromium' ? '.mobile-cards .ticket-card' : '.desktop-table tbody tr';

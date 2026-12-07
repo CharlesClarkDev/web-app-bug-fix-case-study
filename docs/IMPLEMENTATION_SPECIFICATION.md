@@ -62,7 +62,7 @@ Playwright coverage must include mobile overflow and edit access at 390 pixels, 
 - Node.js 24 and 26 matrix: `npm ci`, lint, type check, Vitest component tests, and production build.
 - Node.js 26 browser job: install Chromium and run desktop/mobile Playwright tests.
 - Report actual audit command results, test counts, screenshot viewport and image dimensions, browser errors, external requests, and any environment limitation.
-- GitHub-hosted CI remains pending until a reviewed private repository is later created and pushed.
+- Hosted run [47479160122](https://github.com/CharlesClarkDev/web-app-bug-fix-case-study/actions/runs/47479160122) succeeded for the pre-remediation commit `81371805c9a2b879b6aa04d8f8bc72f1a4beb85f`. It predates the current uncommitted remediation and does not verify these changes.
 
 ## Accessibility, privacy, and claims
 

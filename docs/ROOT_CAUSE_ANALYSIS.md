@@ -1,6 +1,6 @@
 # Root-cause analysis
 
-The findings below describe only the fictional baseline implementation in this repository.
+The five findings below describe only the fictional baseline implementation in this repository.
 
 ## BF-01 — Request completion was treated as request currency
 
@@ -8,7 +8,7 @@ The baseline started a fetch for each query and committed every successful respo
 
 ## BF-02 — Rendered state was the only submission guard
 
-The baseline used `saving` to disable the submit button after an asynchronous step. Two same-turn submit events could both observe the pre-save state and issue requests before React committed the disabled state. The repair sets `saveInFlight.current` immediately, before awaiting, and retains `saving` for visible pending feedback. `finally` clears both on success and failure.
+The baseline used rendered `saving` state to disable the submit button after an asynchronous step. Two same-turn submit events could both observe the pre-save state and issue requests before React committed the disabled state. The repair adds the editor session to `saveInFlight.current` synchronously before awaiting. It retains `savingTickets` for visible pending feedback and clears both guards on success and failure.
 
 ## BF-03 — A calendar date was parsed as a timestamp
 
@@ -25,3 +25,9 @@ The baseline table had a desktop minimum width and no mobile presentation. At 39
 ## Scope control
 
 The repair keeps the local API, fixture fields, and application purpose. It does not introduce a backend, authentication, unrelated feature work, performance claims, or production claims. The API scenarios use promise gates and one-shot fixture failures so the reproduction order is controlled by test actions rather than clocks or random data.
+
+## Additional asynchronous safeguards
+
+A save can finish after its editor has been closed and another ticket's editor opened. The completion now updates or closes the dialog only when it belongs to the active editor session. Pending writes are also tracked by ticket ID so reopening the same ticket cannot start a competing write before the first completes; a different ticket remains editable. The post-save refresh uses the latest search/filter callback.
+
+A successful later query or refresh clears an obsolete refresh-failure notice. Failed refreshes still preserve the displayed rows and keep the retry action available.

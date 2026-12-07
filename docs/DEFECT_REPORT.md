@@ -43,7 +43,7 @@ fetch('/api/tickets', { method: 'POST' }).then((response) => response.json())
 
 **Expected:** One user activation produces one update request.
 
-**Correction and regression:** A ref guard is set synchronously before the first `await`, and the visible button is disabled while saving. Component and browser checks dispatch same-tick submissions and assert one request. A failed request releases the guard so the user can retry.
+**Correction and regression:** An editor-session ref guard is set synchronously before the first `await`, with a per-ticket guard preventing competing writes to the same ticket. The visible button is disabled while that ticket is saving. Component and browser checks dispatch same-tick submissions and assert one request; the additional delayed-completion race and retry behavior are covered by the browser suite and [root-cause analysis](ROOT_CAUSE_ANALYSIS.md).
 
 ## BF-03 — Date-only shift
 

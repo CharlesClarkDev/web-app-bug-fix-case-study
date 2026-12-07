@@ -14,6 +14,8 @@ Run with `npm test` (Vitest and React Testing Library).
 | Filtering | Status selection and searching by ID, organization, and subject. |
 | Refresh | A failed refresh keeps the prior rows and retry recovers. |
 | Updates | Two same-tick submits make one request; pending state disables save; failure releases the guard; retry succeeds; success is announced. |
+| Save/editor lifecycle | A save completion cannot close a newer editor or discard its draft; reopening the same ticket remains disabled until its in-flight save completes. |
+| Refresh notice lifecycle | A successful subsequent search clears an obsolete refresh-failure notice. |
 | Fixture rendering | HTML-like and formula-like strings remain inert text. |
 | Keyboard access | Dialog receives focus, Escape closes it, and focus returns to its trigger. |
 
@@ -28,9 +30,11 @@ Run `npm run build` and then `npm run test:e2e` (Playwright with Chromium). The 
 - Local stale-response gate: hold the North request, return the newer Paper Kite result, release the old response, and verify it cannot replace the current list.
 - Local update counter: dispatch same-tick submits and confirm exactly one PATCH and one counted update.
 - Refresh failure: retain the prior rows and recover through the retry action.
-- Capture browser console errors and off-origin requests on edit and mobile paths.
+- Save/editor race: hold a PATCH, close its editor, verify the same ticket stays guarded when reopened, then open a different ticket and ensure the first completion leaves that editor and draft intact.
+- Refresh notice: after a refresh failure, make a successful search and verify the obsolete alert clears.
+- Desktop edit coverage captures browser console errors, page errors, and off-origin requests. Mobile coverage captures browser console and page errors; it does not currently assert request origins.
 
-Current browser suite: 8 passed and 2 viewport-specific cases skipped by design. GitHub-hosted execution remains pending; no remote is configured in this initial build.
+Before this remediation, the browser suite had 8 passing tests and 2 viewport-specific skips. The added editor-session and stale-refresh-message regression cases run on both projects. The current local suite passes 12 tests and skips the 2 viewport-specific cases by design. Hosted run [47479160122](https://github.com/CharlesClarkDev/web-app-bug-fix-case-study/actions/runs/47479160122) succeeded for the prior audited commit `81371805c9a2b879b6aa04d8f8bc72f1a4beb85f`; it predates these local changes and does not verify them.
 
 ## Commands
 
